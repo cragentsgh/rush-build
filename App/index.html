@@ -204,7 +204,8 @@ function spawn() {
     case 'bar': o.H = 16; o.bw = 90; o.v = (40 + 50 * d) * rand(0.9, 1.1);
       o.bars = [{ dy: 0, dir, off: Math.random() * 360, cols: o.cols }]; h = 8; starDy = -78; break;
     case 'dbar': o.H = 16; o.bw = 90; o.v = (36 + 45 * d) * rand(0.9, 1.1);
-      o.bars = [{ dy: -42, dir, off: Math.random() * 360, cols: o.cols }, { dy: 42, dir: -dir, off: Math.random() * 360, cols: shuffle([0, 1, 2, 3]) }];
+      // Both bars move together with the same colors, so a matching color column always lines up through both
+      { const off = Math.random() * 360; o.bars = [{ dy: -42, dir, off, cols: o.cols }, { dy: 42, dir, off, cols: o.cols }]; }
       h = 50; break;
   }
   o.y = nextY - h;
