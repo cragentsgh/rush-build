@@ -1,11 +1,22 @@
 import UIKit
 import WebKit
+import AVFoundation
 
-final class GameVC: UIViewController {
+final class GameVC: UIViewController, WKScriptMessageHandler {
+    private let light = UIImpactFeedbackGenerator(style: .light)
+    private let heavy = UINotificationFeedbackGenerator()
+    func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+        if (m.body as? String) == "tap" { light.impactOccurred() } else { heavy.notificationOccurred(.error) }
+    }
+
     override func loadView() {
         let cfg = WKWebViewConfiguration()
         cfg.allowsInlineMediaPlayback = true
         cfg.mediaTypesRequiringUserActionForPlayback = []
+        try? AVAudioSession.sharedInstance().setCategory(.ambient)
+        let js = "navigator.vibrate=function(){webkit.messageHandlers.haptic.postMessage('hit');return true};document.addEventListener('touchstart',function(){webkit.messageHandlers.haptic.postMessage('tap')},{passive:true});"
+        cfg.userContentController.add(self, name: "haptic")
+        cfg.userContentController.addUserScript(WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let web = WKWebView(frame: .zero, configuration: cfg)
         web.isOpaque = false
         web.backgroundColor = UIColor(red: 7/255, green: 7/255, blue: 15/255, alpha: 1)
