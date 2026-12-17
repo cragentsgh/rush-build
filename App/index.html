@@ -184,7 +184,11 @@ function spawn() {
   const pool = ['ring'];
   if (n >= 4) pool.push('bar', 'cross');
   if (n >= 10) pool.push('dring', 'dbar');
+  if (n >= 14) pool.push('zring');
+  if (n >= 16) pool.push('shutter');
   if (n >= 18) pool.push('dcross', 'dring');
+  if (n >= 22) pool.push('sq');
+  if (n >= 30) pool.push('tring', 'zring', 'sq');
   let t = pool[ri(pool.length)];
   if (t === lastType && pool.length > 1) t = pool[ri(pool.length)];
   if (n === 0) t = 'ring';
@@ -195,6 +199,9 @@ function spawn() {
     w: dir * (0.5 + 0.8 * d) * rand(0.9, 1.1),
     wob: (n >= 12 && Math.random() < 0.35) ? rand(0.3, 0.6) : 0, ph: Math.random() * TAU
   };
+  // speed-up stage: a short run of faster obstacles every so often
+  const surge = n >= 24 && n % 15 >= 11;
+  if (surge) o.w *= 1.4;
   let h = 112, starDy = 0;
   switch (t) {
     case 'ring': o.rings = [{ R: 104, T: 16, m: false }]; h = 112; break;
@@ -203,11 +210,17 @@ function spawn() {
     case 'dcross': o.L = 108; o.T = 16; o.arms = [{ cx: -62, m: false }, { cx: 62, m: true }]; h = 112; o.w *= 0.9; break;
     case 'bar': o.H = 16; o.bw = 90; o.v = (40 + 50 * d) * rand(0.9, 1.1);
       o.bars = [{ dy: 0, dir, off: Math.random() * 360, cols: o.cols }]; h = 8; starDy = -78; break;
+    case 'zring': o.rings = [{ R: 104, T: 16, m: false }]; o.zx = 38; o.zs = rand(0.8, 1.2); h = 112; break;
+    case 'tring': o.rings = [{ R: 150, T: 14, m: false }, { R: 118, T: 14, m: true }, { R: 86, T: 14, m: false }]; h = 160; o.w *= 0.7; break;
+    case 'sq': o.sq = 88; o.T = 14; h = 134; o.w *= 0.75; break;
+    case 'shutter': o.H = 16; o.gs = rand(1.8, 2.6); o.gmin = 16; o.gmax = 96; o.gap = o.gmax;
+      o.sc = [o.cols[0], o.cols[1]]; h = 8; starDy = -78; break;
     case 'dbar': o.H = 16; o.bw = 90; o.v = (36 + 45 * d) * rand(0.9, 1.1);
       // Both bars move together with the same colors, so a matching color column always lines up through both
       { const off = Math.random() * 360; o.bars = [{ dy: -42, dir, off, cols: o.cols }, { dy: 42, dir, off, cols: o.cols }]; }
       h = 50; break;
   }
+  if (surge && o.v) o.v *= 1.4;
   o.y = nextY - h;
   o.h = Math.max(h, -starDy + 16);
   obstacles.push(o);
@@ -240,7 +253,7 @@ function segDist(px, py, ax, ay, bx, by) {
 function hits(o) {
   const bx = ball.x, by = ball.y, rc = HIT_R, c = ball.color;
   if (o.rings) {
-    const dx = bx, dy = by - o.y, d = Math.hypot(dx, dy);
+    const dx = bx - (o.cx || 0), dy = by - o.y, d = Math.hypot(dx, dy);
     for (const r of o.rings) {
       const rin = r.R - r.T / 2, rout = r.R + r.T / 2;
       if (d + rc <= rin || d - rc >= rout) continue;
@@ -250,6 +263,22 @@ function hits(o) {
       const i0 = Math.floor((u - del) / Q), i1 = Math.floor((u + del) / Q);
       if (i0 !== i1) return true;           // straddles a boundary -> touches a foreign color
       if (o.cols[mod(i0, 4)] !== c) return true;
+    }
+  } else if (o.sq) {
+    // ball in the square's local frame; each side is an axis-aligned segment of its own color
+    const ca = Math.cos(-o.a), sa = Math.sin(-o.a), H = o.sq;
+    const lx = bx * ca - (by - o.y) * sa, ly = bx * sa + (by - o.y) * ca;
+    const sides = [[-H, -H, H, -H], [H, -H, H, H], [H, H, -H, H], [-H, H, -H, -H]];
+    for (let i = 0; i < 4; i++) {
+      if (o.cols[i] === c) continue;
+      const q = sides[i];
+      if (segDist(lx, ly, q[0], q[1], q[2], q[3]) < rc + o.T / 2) return true;
+    }
+  } else if (o.gap !== undefined) {
+    const y0 = o.y - o.H / 2, y1 = y0 + o.H;
+    if (by + rc > y0 && by - rc < y1) {
+      if (bx - rc < -o.gap / 2 && o.sc[0] !== c) return true;
+      if (bx + rc > o.gap / 2 && o.sc[1] !== c) return true;
     }
   } else if (o.arms) {
     for (const arm of o.arms) {
@@ -348,6 +377,8 @@ function step(h) {
     const w = o.wob ? o.w * (1 + o.wob * Math.sin(time * 1.7 + o.ph)) : o.w;
     o.a += w * h;
     if (o.a > TAU * 64 || o.a < -TAU * 64) o.a = mod(o.a, TAU);
+    if (o.zx) o.cx = o.zx * Math.sin(time * o.zs + o.ph);
+    if (o.gs) o.gap = o.gmin + (o.gmax - o.gmin) * (0.5 + 0.5 * Math.sin(time * o.gs + o.ph));
     if (o.bars) for (const b of o.bars) { b.off += o.v * b.dir * h; if (Math.abs(b.off) > 3600) b.off = mod(b.off, 360); }
   }
   if (state !== 'play') return;
@@ -423,7 +454,7 @@ function drawRing(o) {
     for (let i = 0; i < 4; i++) {
       let a0 = o.a + i * Q, a1 = a0 + Q;
       if (r.m) { const t0 = Math.PI - a1; a1 = Math.PI - a0; a0 = t0; }
-      ctx.beginPath(); ctx.arc(0, o.y, r.R, a0, a1);
+      ctx.beginPath(); ctx.arc(o.cx || 0, o.y, r.R, a0, a1);
       glowStroke(COLORS[o.cols[i]], r.T);
     }
   }
@@ -442,6 +473,27 @@ function drawCross(o) {
     ctx.fillStyle = '#ffffff';
     ctx.globalAlpha = 0.25; ctx.beginPath(); ctx.arc(arm.cx, o.y, 13, 0, TAU); ctx.fill();
     ctx.globalAlpha = 1; ctx.beginPath(); ctx.arc(arm.cx, o.y, 7, 0, TAU); ctx.fill();
+  }
+}
+function drawSq(o) {
+  ctx.lineCap = 'square'; const H = o.sq;
+  const sides = [[-H, -H, H, -H], [H, -H, H, H], [H, H, -H, H], [-H, H, -H, -H]];
+  ctx.save(); ctx.translate(0, o.y); ctx.rotate(o.a);
+  for (let i = 0; i < 4; i++) {
+    const q = sides[i];
+    ctx.beginPath(); ctx.moveTo(q[0], q[1]); ctx.lineTo(q[2], q[3]);
+    glowStroke(COLORS[o.cols[i]], o.T);
+  }
+  ctx.restore();
+}
+function drawShutter(o) {
+  const left = -viewW / 2 - 4, right = viewW / 2 + 4, y0 = o.y - o.H / 2;
+  const segs = [[left, -o.gap / 2, o.sc[0]], [o.gap / 2, right, o.sc[1]]];
+  for (const g of segs) {
+    ctx.fillStyle = COLORS[g[2]];
+    ctx.globalAlpha = 0.12; ctx.fillRect(g[0], y0 - 7, g[1] - g[0], o.H + 14);
+    ctx.globalAlpha = 0.25; ctx.fillRect(g[0], y0 - 3, g[1] - g[0], o.H + 6);
+    ctx.globalAlpha = 1; ctx.fillRect(g[0], y0, g[1] - g[0], o.H);
   }
 }
 function drawBars(o) {
@@ -527,7 +579,7 @@ function render() {
   const top = camTop - 160, bot = camTop + viewH + 160;
   for (const o of obstacles) {
     if (o.y + o.h < top || o.y - o.h > bot) continue;
-    if (o.rings) drawRing(o); else if (o.arms) drawCross(o); else drawBars(o);
+    if (o.rings) drawRing(o); else if (o.sq) drawSq(o); else if (o.gap !== undefined) drawShutter(o); else if (o.arms) drawCross(o); else drawBars(o);
   }
   ctx.globalAlpha = 1;
   for (const p of pickups) if (p.alive && p.y > top && p.y < bot) drawPickup(p);

@@ -1,0 +1,345 @@
+#!/usr/bin/env node
+/**
+ * Re-sign an IPA on Linux with the distribution certificate and an ad-hoc profile, and keep the profile and
+ * the registered devices current through the App Store Connect API. Nothing here needs a Mac.
+ *
+ *   ipa-sign devices list
+ *   ipa-sign devices add <name> <udid>        register an iPhone (the profile is rebuilt on the next resign)
+ *   ipa-sign cert create [--force]            make an iOS Distribution certificate (key and CSR made here), store it as
+ *                                             IOS_DIST_P12_B64 / IOS_DIST_P12_PASSWORD; only the ASC_* variables are needed
+ *   ipa-sign bundle register <bundle-id> <name>   create the App ID (once per app)
+ *   ipa-sign profile <bundle-id> [--force]    fetch or rebuild the ad-hoc profile for one bundle id
+ *   ipa-sign resign <in.ipa> [--out <file>] [--publish [--app <name>]] [--keep-build]
+ *                                             CFBundleVersion is raised above the newest published build of the
+ *                                             same bundle id, so every publish installs as a new build
+ *   ipa-sign gh [--repo owner/name] [--run <id>] [--publish [--app <name>]]
+ *                                             take the unsigned IPA a GitHub Actions run built (ios-unsigned.yml),
+ *                                             re-sign it here; uses the server's `gh` login
+ *
+ * Secrets come from the environment, supplied by `secret run` (see deploy/IOS-SIGNING.md):
+ *   ASC_ISSUER_ID, ASC_KEY_ID, ASC_PRIVATE_KEY (the .p8 text),
+ *   IOS_DIST_P12_B64 (base64 of the .p12), IOS_DIST_P12_PASSWORD.
+ * The p12 and its password reach rcodesign over pipes, never a file. Needs `rcodesign`, `python3` and `openssl`.
+ */
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn, spawnSync } = require('node:child_process');
+
+const API = process.env.ASC_API_URL || 'https://api.appstoreconnect.apple.com/v1';
+const DIR = process.env.IOS_SIGN_DIR || path.join(os.homedir(), '.claude-remote-ios');
+const RENEW_BEFORE_MS = 7 * 24 * 60 * 60 * 1000;
+
+const die = (m) => {
+  console.error(m);
+  process.exit(1);
+};
+const need = (k) => process.env[k] || die(`${k} is not set. Run through: secret run ... -- ipa-sign (see deploy/IOS-SIGNING.md)`);
+
+// A .p8 pasted on a phone often arrives on one line, its newlines turned into spaces: rebuild the PEM.
+function ascKey() {
+  const b64 = need('ASC_PRIVATE_KEY').replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
+  return crypto.createPrivateKey(`-----BEGIN PRIVATE KEY-----\n${b64.match(/.{1,64}/g).join('\n')}\n-----END PRIVATE KEY-----\n`);
+}
+
+function jwt() {
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const head = b64({ alg: 'ES256', kid: need('ASC_KEY_ID'), typ: 'JWT' });
+  const now = Math.floor(Date.now() / 1000);
+  const body = b64({ iss: need('ASC_ISSUER_ID'), iat: now, exp: now + 15 * 60, aud: 'appstoreconnect-v1' });
+  const sig = crypto.sign('sha256', Buffer.from(`${head}.${body}`), { key: ascKey(), dsaEncoding: 'ieee-p1363' });
+  return `${head}.${body}.${sig.toString('base64url')}`;
+}
+
+async function asc(method, route, body) {
+  const res = await fetch(route.startsWith('http') ? route : API + route, {
+    method,
+    headers: { Authorization: `Bearer ${jwt()}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = res.status === 204 ? {} : await res.json().catch(() => ({}));
+  if (!res.ok) die(`App Store Connect ${method} ${route}: ${res.status} ${(data.errors || []).map((e) => e.detail || e.title).join('; ')}`);
+  return data;
+}
+
+async function all(route) {
+  const out = [];
+  let next = API + route + (route.includes('?') ? '&' : '?') + 'limit=200';
+  while (next) {
+    const d = await asc('GET', next);
+    out.push(...(d.data || []));
+    next = d.links && d.links.next;
+  }
+  return out;
+}
+
+const enabledDevices = () => all('/devices?filter[platform]=IOS&filter[status]=ENABLED');
+
+async function profile(bundleId, force) {
+  fs.mkdirSync(DIR, { recursive: true, mode: 0o700 });
+  const file = path.join(DIR, `${bundleId}.appstore.mobileprovision`);
+  const metaFile = path.join(DIR, `${bundleId}.appstore.json`);
+  const devices = await enabledDevices();
+  const ids = devices.map((d) => d.id).sort();
+  let meta = null;
+  try {
+    meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+  } catch {}
+  const fresh = false && meta && fs.existsSync(file) && Date.parse(meta.expires) - Date.now() > RENEW_BEFORE_MS && meta.devices.join() === ids.join();
+  if (fresh && !force) return file;
+
+  const bundle = (await all(`/bundleIds?filter[identifier]=${encodeURIComponent(bundleId)}&filter[platform]=IOS`)).find((b) => b.attributes.identifier === bundleId);
+  if (!bundle) die(`Bundle id ${bundleId} is not registered in the developer account (create the App ID once in the portal or via the API).`);
+  const certs = (await all('/certificates?filter[certificateType]=IOS_DISTRIBUTION')).filter((c) => Date.parse(c.attributes.expirationDate) > Date.now());
+  if (!certs.length) die('No valid iOS Distribution certificate in the account.');
+  if (false) die('No registered iOS devices. Add one: ipa-sign devices add <name> <udid>');
+
+  // Old ad-hoc profiles for this bundle id go first: names must be unique and stale ones only confuse.
+  for (const p of await all('/profiles?filter[profileType]=IOS_APP_STORE')) {
+    const rel = await asc('GET', `/profiles/${p.id}/bundleId`);
+    if (rel.data && rel.data.id === bundle.id) await asc('DELETE', `/profiles/${p.id}`);
+  }
+  const created = await asc('POST', '/profiles', {
+    data: {
+      type: 'profiles',
+      attributes: { name: `colorrush appstore ${bundleId} ${new Date().toISOString().slice(0, 10)}`, profileType: 'IOS_APP_STORE' },
+      relationships: {
+        bundleId: { data: { type: 'bundleIds', id: bundle.id } },
+        certificates: { data: certs.map((c) => ({ type: 'certificates', id: c.id })) },
+      },
+    },
+  });
+  fs.writeFileSync(file, Buffer.from(created.data.attributes.profileContent, 'base64'), { mode: 0o600 });
+  fs.writeFileSync(metaFile, JSON.stringify({ expires: created.data.attributes.expirationDate, devices: ids }));
+  console.error(`Rebuilt ad-hoc profile for ${bundleId} (${devices.length} devices, expires ${created.data.attributes.expirationDate.slice(0, 10)})`);
+  return file;
+}
+
+function run(cmd, args, opts = {}) {
+  if (cmd === 'secret' && !process.env.CR_SESSION_ID) die('CR_SESSION_ID is not set (secret run strips it). Use deploy/ipa-sign-run, or: secret run ... -- env CR_SESSION_ID=$CR_SESSION_ID ipa-sign ...');
+  const r = spawnSync(cmd, args, { encoding: 'utf8', ...opts });
+  if (r.error || r.status !== 0) die(`${cmd} failed: ${r.error ? r.error.message : (r.stderr || r.stdout).trim()}`);
+  return r.stdout;
+}
+
+/// The entitlements an ad-hoc build must carry are the profile's own (application-identifier, team, get-task-allow false).
+function entitlementsXml(profileFile) {
+  const plist = run('openssl', ['smime', '-inform', 'der', '-verify', '-noverify', '-in', profileFile]);
+  const m = /<key>Entitlements<\/key>\s*(<dict>[\s\S]*?<\/dict>)\s*<key>[A-Za-z]+<\/key>/.exec(plist) || /<key>Entitlements<\/key>\s*(<dict>[\s\S]*<\/dict>)\s*<\/dict>\s*<\/plist>/.exec(plist);
+  if (!m) die('Cannot read Entitlements from the provisioning profile.');
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n${m[1]}\n</plist>\n`;
+}
+
+/// Info.plist is binary in built apps; the server's bplist-parser (already installed) reads both forms.
+/// The profile's entitlements are authoritative (aps-environment must stay production), but an explicit
+/// keychain-access-groups list from the app's own .entitlements replaces the profile's TEAM.* wildcard, as Xcode
+/// export does. `srcFile` is Support/<name>.entitlements, read from the repo; $(AppIdentifierPrefix) is TEAM.
+function mergeKeychainGroups(profileXml, srcFile, team) {
+  if (!srcFile || !fs.existsSync(srcFile)) return profileXml;
+  const src = fs.readFileSync(srcFile, 'utf8');
+  const block = /<key>keychain-access-groups<\/key>\s*<array>[\s\S]*?<\/array>/.exec(src);
+  if (!block) return profileXml;
+  const mine = block[0].replace(/\$\(AppIdentifierPrefix\)/g, `${team}.`);
+  return /<key>keychain-access-groups<\/key>\s*<array>[\s\S]*?<\/array>/.test(profileXml)
+    ? profileXml.replace(/<key>keychain-access-groups<\/key>\s*<array>[\s\S]*?<\/array>/, () => mine)
+    : profileXml;
+}
+
+function bundleIdOf(appDir) {
+  const { execFileSync } = require('node:child_process');
+  const parser = path.join('/home/ubuntu/apps/claude-remote/deploy', '..', 'server', 'node_modules', 'bplist-parser');
+  const code = `
+    const { parseBuffer } = require(${JSON.stringify(parser)});
+    const b = require('fs').readFileSync(process.argv[1]);
+    const i = b.subarray(0, 6).toString() === 'bplist' ? parseBuffer(b)[0] : { CFBundleIdentifier: (/<key>CFBundleIdentifier<\\/key>\\s*<string>([^<]*)/.exec(b.toString()) || [])[1] };
+    process.stdout.write(i.CFBundleIdentifier || '');`;
+  const id = execFileSync(process.execPath, ['-e', code, path.join(appDir, 'Info.plist')], { encoding: 'utf8' }).trim();
+  return id || die('No CFBundleIdentifier in Info.plist');
+}
+
+/// Sets CFBundleVersion to (newest published build of this bundle id) + 1 when the IPA's is not already higher, in
+/// the app and every extension (iOS rejects an extension whose build differs from its app). Plists stay binary.
+function bumpBuild(appDir, extensions) {
+  const bundleId = bundleIdOf(appDir);
+  const r = spawnSync(path.join('/home/ubuntu/apps/claude-remote/deploy', 'ipa'), ['list', '--json'], { encoding: 'utf8' });
+  if (r.status !== 0) return console.error('Could not list published builds; build number left as is.');
+  const nums = JSON.parse(r.stdout || '[]').filter((b) => b.bundleId === bundleId).map((b) => parseInt(b.build, 10)).filter(Number.isFinite);
+  const py = `import plistlib, sys
+want = int(sys.argv[1])
+cur = plistlib.load(open(sys.argv[2], 'rb')).get('CFBundleVersion', '0')
+new = str(want) if not cur.isdigit() or int(cur) < want else cur
+for f in sys.argv[2:]:
+    with open(f, 'rb') as h:
+        fmt = plistlib.FMT_BINARY if h.read(6) == b'bplist' else plistlib.FMT_XML
+        h.seek(0)
+        d = plistlib.load(h)
+    d['CFBundleVersion'] = new
+    with open(f, 'wb') as h:
+        plistlib.dump(d, h, fmt=fmt)
+print(cur + ' ' + new)`;
+  const plists = [appDir, ...extensions].map((d) => path.join(d, 'Info.plist'));
+  const [from, to] = run('python3', ['-I', '-c', py, String(nums.length ? Math.max(...nums) + 1 : 0), ...plists]).trim().split(' ');
+  if (from !== to) console.log(`Build ${from} -> ${to}, above the published builds of ${bundleId}`);
+}
+
+/// fd 3 is the p12 and fd 4 its password; bash hands them to rcodesign as pipes (<(...)), so they never touch disk.
+function codesign(target, ents, shallow, p12, pass) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('bash', ['-c', 'exec rcodesign sign --p12-file <(cat <&3) --p12-password-file <(cat <&4) ${1:+-e "$1"} ${2:+--shallow} "$3"', 'rcodesign', ents || '', shallow ? 'y' : '', target], {
+      stdio: ['ignore', 'inherit', 'inherit', 'pipe', 'pipe'],
+    });
+    child.on('error', (e) => reject(new Error(`bash: ${e.message}`)));
+    child.on('exit', (c) => (c === 0 ? resolve() : reject(new Error(`rcodesign exited ${c} (is it installed? see deploy/IOS-SIGNING.md)`))));
+    child.stdio[3].on('error', () => {});
+    child.stdio[4].on('error', () => {});
+    child.stdio[3].end(p12);
+    child.stdio[4].end(pass);
+  });
+}
+
+async function certCreate(force) {
+  if (!force && /^IOS_DIST_P12_B64\b/m.test(run('secret', ['list']))) {
+    die('IOS_DIST_P12_B64 already exists. Use --force to create another certificate (Apple allows only a few per account).');
+  }
+  // Key and CSR are made here and only ever held in memory.
+  const key = run('openssl', ['genrsa', '2048']);
+  const csr = run('bash', ['-c', 'exec openssl req -new -key <(cat) -subj "/CN=Claude Remote Distribution/O=Claude Remote"'], { input: key });
+  const made = await asc('POST', '/certificates', {
+    data: { type: 'certificates', attributes: { certificateType: 'IOS_DISTRIBUTION', csrContent: csr } },
+  });
+  const pem = run('openssl', ['x509', '-inform', 'der'], { input: Buffer.from(made.data.attributes.certificateContent, 'base64') });
+  const password = crypto.randomBytes(18).toString('base64url');
+  // Key on fd 3, certificate on fd 4, the password on stdin; -legacy keeps the p12 readable by rcodesign.
+  const p12 = await new Promise((resolve, reject) => {
+    const child = spawn('bash', ['-c', 'exec openssl pkcs12 -export -legacy -inkey <(cat <&3) -in <(cat <&4) -passout stdin'], {
+      stdio: ['pipe', 'pipe', 'inherit', 'pipe', 'pipe'],
+    });
+    const out = [];
+    child.stdout.on('data', (c) => out.push(c));
+    child.on('error', reject);
+    child.on('exit', (c) => (c === 0 ? resolve(Buffer.concat(out)) : reject(new Error(`openssl pkcs12 exited ${c}`))));
+    for (const fd of [0, 3, 4]) child.stdio[fd].on('error', () => {});
+    child.stdio[3].end(key);
+    child.stdio[4].end(pem);
+    child.stdio[0].end(password);
+  });
+  const store = (name, value, note) => run('secret', ['set', name, '--note', note], { input: value });
+  store('IOS_DIST_P12_B64', p12.toString('base64'), `iOS Distribution .p12 (base64), made by ipa-sign cert create, expires ${made.data.attributes.expirationDate.slice(0, 10)}`);
+  store('IOS_DIST_P12_PASSWORD', password, 'password of IOS_DIST_P12_B64');
+  console.log(`Created iOS Distribution certificate "${made.data.attributes.name}" (expires ${made.data.attributes.expirationDate.slice(0, 10)}).`);
+  console.log('Stored IOS_DIST_P12_B64 and IOS_DIST_P12_PASSWORD. Profiles pick the new certificate up on their next rebuild: ipa-sign profile <bundle-id> --force');
+}
+
+async function resign(input, outFile, publish, appName, entsDir, keepBuild) {
+  if (!fs.existsSync(input)) die(`Cannot read ${input}`);
+  const p12 = Buffer.from(need('IOS_DIST_P12_B64'), 'base64');
+  const pass = need('IOS_DIST_P12_PASSWORD');
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ipa-sign-'));
+  try {
+    run('python3', ['-I', path.join('/home/ubuntu/apps/claude-remote/deploy', 'ipa-zip.py'), 'unpack', path.resolve(input), work]);
+    const apps = fs.readdirSync(path.join(work, 'Payload')).filter((f) => f.endsWith('.app'));
+    if (apps.length !== 1) die('Expected exactly one .app in Payload/');
+    const appDir = path.join(work, 'Payload', apps[0]);
+    // App extensions (the AutoFill appex) have their own bundle id and profile; they are signed first, then the app
+    // without descending into them again (--shallow), so its CodeResources covers the finished extensions.
+    const plugins = path.join(appDir, 'PlugIns');
+    const extensions = fs.existsSync(plugins) ? fs.readdirSync(plugins).filter((f) => f.endsWith('.appex')).map((f) => path.join(plugins, f)) : [];
+    if (!keepBuild) bumpBuild(appDir, extensions);
+    // Embedded frameworks carry no profile or entitlements, just the certificate.
+    const fw = path.join(appDir, 'Frameworks');
+    if (fs.existsSync(fw)) {
+      for (const f of fs.readdirSync(fw)) {
+        fs.rmSync(path.join(fw, f, '_CodeSignature'), { recursive: true, force: true });
+        await codesign(path.join(fw, f), null, false, p12, pass);
+      }
+    }
+    const targets = [...extensions, appDir];
+    for (const target of targets) {
+      const bundleId = bundleIdOf(target);
+      const prof = await profile(bundleId, false);
+      fs.copyFileSync(prof, path.join(target, 'embedded.mobileprovision'));
+      const ents = path.join(work, `entitlements-${path.basename(target)}.xml`);
+      let ex = entitlementsXml(prof);
+      const team = (/<key>com\.apple\.developer\.team-identifier<\/key>\s*<string>([^<]+)/.exec(ex) || [])[1];
+      if (entsDir && team) ex = mergeKeychainGroups(ex, path.join(entsDir, path.basename(target).replace(/\.(app|appex)$/, '') + '.entitlements'), team);
+      fs.writeFileSync(ents, ex);
+      fs.rmSync(path.join(target, '_CodeSignature'), { recursive: true, force: true });
+      await codesign(target, ents, target === appDir && extensions.length > 0, p12, pass);
+    }
+
+    const out = path.resolve(outFile || input.replace(/\.ipa$/i, '') + '-adhoc.ipa');
+    fs.rmSync(out, { force: true });
+    run('python3', ['-I', path.join('/home/ubuntu/apps/claude-remote/deploy', 'ipa-zip.py'), 'pack', work, out]);
+    console.log(`Signed ${out}`);
+    if (publish) {
+      const args = ['publish', out, ...(appName ? ['--app', appName] : [])];
+      const r = spawnSync(path.join('/home/ubuntu/apps/claude-remote/deploy', 'ipa'), args, { stdio: 'inherit', env: { ...process.env, ...(process.env.IPA_ENV_FILE ? { CR_ENV_FILE: process.env.IPA_ENV_FILE } : {}) } });
+      if (r.status !== 0) process.exit(r.status || 1);
+    }
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
+(async () => {
+  const [cmd, ...rest] = process.argv.slice(2);
+  const flag = (n) => {
+    const i = rest.indexOf(n);
+    return i >= 0 ? rest.splice(i, 2)[1] : undefined;
+  };
+  const has = (n) => {
+    const i = rest.indexOf(n);
+    if (i >= 0) rest.splice(i, 1);
+    return i >= 0;
+  };
+  if (cmd === 'devices' && rest[0] === 'list') {
+    for (const d of await enabledDevices()) console.log(`${d.attributes.udid}  ${d.attributes.name}  ${d.attributes.deviceClass}`);
+  } else if (cmd === 'devices' && rest[0] === 'add' && rest[1] && rest[2]) {
+    await asc('POST', '/devices', { data: { type: 'devices', attributes: { name: rest[1], udid: rest[2], platform: 'IOS' } } });
+    console.log(`Registered ${rest[1]}. The next resign rebuilds the profile to include it.`);
+  } else if (cmd === 'profile' && rest[0]) {
+    const force = has('--force');
+    console.log(await profile(rest.find((a) => !a.startsWith('--')), force));
+  } else if (cmd === 'bundle' && rest[0] === 'register' && rest[1] && rest[2]) {
+    await asc('POST', '/bundleIds', { data: { type: 'bundleIds', attributes: { identifier: rest[1], name: rest.slice(2).join(' '), platform: 'IOS' } } });
+    console.log(`Registered App ID ${rest[1]}`);
+  } else if (cmd === 'cert' && rest[0] === 'create') {
+    await certCreate(rest.includes('--force'));
+  } else if (cmd === 'gh') {
+    const repo = flag('--repo') || 'NikkyAmresh/claude-remote-ios';
+    let runId = flag('--run');
+    const out = flag('--out');
+    const app = flag('--app');
+    const publish = has('--publish');
+    const keepBuild = has('--keep-build');
+    if (!runId) {
+      runId = run('gh', ['run', 'list', '-R', repo, '--workflow', 'ios-unsigned.yml', '--status', 'success', '--limit', '1', '--json', 'databaseId', '--jq', '.[0].databaseId']).trim();
+      if (!runId) die('No successful ios-unsigned run found. Start one: gh workflow run ios-unsigned.yml -R ' + repo);
+    }
+    const dl = fs.mkdtempSync(path.join(os.tmpdir(), 'ipa-gh-'));
+    try {
+      run('gh', ['run', 'download', runId, '-R', repo, '-n', 'claude-remote-unsigned-ipa', '-D', dl]);
+      // The app's own entitlement files, from the commit that was built (keychain sharing lives there).
+      const entsDir = path.join(dl, 'ents');
+      fs.mkdirSync(entsDir);
+      try {
+        const sha = run('gh', ['run', 'view', runId, '-R', repo, '--json', 'headSha', '--jq', '.headSha']).trim();
+        for (const n of run('gh', ['api', `repos/${repo}/contents/Support?ref=${sha}`, '--jq', '.[].name']).split('\n').filter((f) => f.endsWith('.entitlements'))) {
+          fs.writeFileSync(path.join(entsDir, n), run('gh', ['api', `repos/${repo}/contents/Support/${n}?ref=${sha}`, '-H', 'Accept: application/vnd.github.raw']));
+        }
+      } catch {}
+      await resign(path.join(dl, 'claude-remote-unsigned.ipa'), out || path.join(os.tmpdir(), `claude-remote-${runId}-adhoc.ipa`), publish, app || 'Claude Remote', entsDir, keepBuild);
+    } finally {
+      fs.rmSync(dl, { recursive: true, force: true });
+    }
+  } else if (cmd === 'resign' && rest[0]) {
+    const out = flag('--out');
+    const app = flag('--app');
+    const publish = has('--publish');
+    const keepBuild = has('--keep-build');
+    await resign(rest[0], out, publish, app, flag('--ents'), keepBuild);
+  } else {
+    die('usage: ipa-sign bundle register <id> <name> | cert create [--force] | devices list | devices add <name> <udid> | profile <bundle-id> [--force] | resign <in.ipa> [--ents <dir of Support/*.entitlements>] [--out f] [--publish [--app n]] [--keep-build] | gh [--repo r] [--run id] [--publish] [--keep-build]');
+  }
+})();
