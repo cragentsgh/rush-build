@@ -1,0 +1,33 @@
+# Unsigned iOS build for XcodeGen projects; signing happens on the server (ipa-sign).
+# Run: gh workflow run ios-xcodegen-unsigned.yml -f ref=<branch> -f dir=<dir> -f scheme=<Scheme> -f build_no=<n>
+name: ios-xcodegen-unsigned
+on:
+  workflow_dispatch:
+    inputs:
+      ref: { description: Branch to build, default: main }
+      dir: { description: Folder with project.yml, default: . }
+      scheme: { description: Scheme, required: true }
+      build_no: { description: CFBundleVersion, default: '1' }
+jobs:
+  build:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ inputs.ref }}' }
+      - run: brew install -q xcodegen
+      - name: Select newest Xcode
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_16*.app | sort -V | tail -1)"
+      - name: Archive (no signing)
+        working-directory: ${{ inputs.dir }}
+        run: |
+          xcodegen generate -q
+          xcodebuild -project "${{ inputs.scheme }}.xcodeproj" -scheme "${{ inputs.scheme }}" -configuration Release \
+            -sdk iphoneos -destination generic/platform=iOS -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
+            CURRENT_PROJECT_VERSION="${{ inputs.build_no }}" AppIdentifierPrefix=P2Z4ZGV922. archive -quiet
+      - name: Package IPA
+        run: |
+          mkdir -p "$RUNNER_TEMP/out/Payload" && cp -R "$RUNNER_TEMP"/App.xcarchive/Products/Applications/*.app "$RUNNER_TEMP/out/Payload/"
+          cd "$RUNNER_TEMP/out" && zip -qry "$GITHUB_WORKSPACE/${{ inputs.scheme }}-unsigned.ipa" Payload
+      - uses: actions/upload-artifact@v4
+        with: { name: '${{ inputs.scheme }}-unsigned-ipa', path: '${{ inputs.scheme }}-unsigned.ipa', retention-days: 7 }
