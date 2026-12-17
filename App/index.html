@@ -41,17 +41,48 @@ canvas{position:fixed;left:0;top:0;display:block}
 #newBest{margin-top:14px;padding:6px 14px;border-radius:999px;font-size:13px;font-weight:800;letter-spacing:3px;color:#07070f;
   background:#ffe23b;box-shadow:0 0 18px rgba(255,226,59,.8);display:none;animation:pulse 1s ease-in-out infinite}
 #over .tap{margin-top:44px}
+.ui{pointer-events:auto}
+#keys{position:fixed;z-index:6;top:calc(env(safe-area-inset-top,0px) + 14px);right:calc(env(safe-area-inset-right,0px) + 14px);
+  font-size:16px;font-weight:800;padding:6px 12px;border-radius:999px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);pointer-events:none}
+.menubtns{display:flex;gap:12px;justify-content:center;margin-bottom:22px}
+.btn{font:inherit;font-size:15px;font-weight:700;color:#fff;padding:11px 18px;border-radius:999px;border:1px solid rgba(255,255,255,.22);
+  background:rgba(255,255,255,.09);letter-spacing:.5px;touch-action:manipulation;cursor:pointer}
+.btn.hot{background:linear-gradient(135deg,#ff2e88,#9b5cff);border:0;box-shadow:0 0 22px rgba(255,46,136,.55)}
+.btn:disabled{opacity:.4}
+#revive{margin-top:26px;font-size:18px;padding:14px 26px}
+#oRank{margin-top:12px;font-size:13px;letter-spacing:2px;color:rgba(255,255,255,.6);text-transform:uppercase;min-height:16px}
+.panel{position:fixed;inset:0;z-index:8;display:none;flex-direction:column;background:rgba(7,7,15,.96);
+  padding:calc(env(safe-area-inset-top,0px) + 24px) 20px calc(env(safe-area-inset-bottom,0px) + 24px)}
+.panel.show{display:flex}
+.panel h2{font-size:26px;font-weight:900;letter-spacing:3px;text-align:center;margin-bottom:18px;font-style:italic}
+.panel .close{position:absolute;top:calc(env(safe-area-inset-top,0px) + 18px);right:16px;padding:8px 14px}
+.panel label{font-size:13px;letter-spacing:3px;text-transform:uppercase;color:rgba(255,255,255,.55);margin:8px 0}
+.panel input{font:inherit;font-size:20px;color:#fff;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.25);border-radius:14px;
+  padding:12px 14px;width:100%;-webkit-user-select:text;user-select:text;outline:none}
+.panel .row{display:flex;gap:12px;margin-top:20px;justify-content:center}
+.panel .note{margin-top:14px;font-size:13px;color:rgba(255,255,255,.5);text-align:center;line-height:1.5}
+.scroll{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;touch-action:pan-y}
+.lb{display:flex;align-items:center;gap:10px;padding:11px 12px;border-radius:12px;font-size:16px}
+.lb:nth-child(odd){background:rgba(255,255,255,.04)}
+.lb.me{background:rgba(155,92,255,.25)}
+.lb .r{width:34px;color:rgba(255,255,255,.55);font-weight:700}
+.lb .n{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lb .s{font-weight:800}
+.tag{font-size:10px;letter-spacing:1px;text-transform:uppercase;color:#ffe23b;border:1px solid rgba(255,226,59,.5);border-radius:6px;padding:1px 5px;margin-left:6px}
+#meRow{margin-top:10px}
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <div id="hud"><div id="score">0</div></div>
+<div id="keys">🔑 0</div>
 <div id="start" class="ov show">
   <div>
     <div class="title"><span style="color:#2ef2ff">CO</span><span style="color:#ff2e88">LOR</span><br><span style="color:#ffe23b">RU</span><span style="color:#9b5cff">SH</span></div>
     <div class="sub">Tap to bounce. Pass only through<br>your own color.</div>
   </div>
   <div>
+    <div class="menubtns"><button class="btn ui" id="bLb">🏆 Leaderboard</button><button class="btn ui" id="bSet">⚙️ Settings</button></div>
     <div class="tap">Tap to play</div>
     <div class="bestline" id="sBest"></div>
   </div>
@@ -62,7 +93,23 @@ canvas{position:fixed;left:0;top:0;display:block}
   <div class="lbl">Best</div>
   <div id="oBest">0</div>
   <div id="newBest">NEW BEST</div>
+  <div id="oRank"></div>
+  <button class="btn hot ui" id="revive">Revive</button>
   <div class="tap">Tap to retry</div>
+</div>
+<div id="pSet" class="panel ui">
+  <button class="btn close" id="setClose">✕</button>
+  <h2>SETTINGS</h2>
+  <label for="nameIn">Your name</label>
+  <input id="nameIn" maxlength="16" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Player name">
+  <div class="row"><button class="btn hot" id="setSave">Save</button></div>
+  <div class="note" id="setNote">Shown on the global leaderboard.</div>
+</div>
+<div id="pLb" class="panel ui">
+  <button class="btn close" id="lbClose">✕</button>
+  <h2>LEADERBOARD</h2>
+  <div class="scroll" id="lbList"></div>
+  <div id="meRow"></div>
 </div>
 <script>
 (() => {
@@ -87,6 +134,49 @@ try { best = parseInt(localStorage.getItem(BEST_KEY), 10) || 0; } catch (e) {}
 function saveBest() { try { localStorage.setItem(BEST_KEY, String(best)); } catch (e) {} }
 function showStartBest() { $('sBest').textContent = best > 0 ? 'Best ' + best : ''; }
 showStartBest();
+const KEYS_KEY = 'colorRush.keys', NAME_KEY = 'colorRush.name', DEV_KEY = 'colorRush.device', Q_KEY = 'colorRush.queue';
+const ls = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } };
+let keys = parseInt(ls(KEYS_KEY), 10) || 0;
+function setKeys(n) { keys = n; ls(KEYS_KEY, String(n)); $('keys').textContent = '🔑 ' + n; }
+setKeys(keys);
+let deviceId = ls(DEV_KEY);
+if (!deviceId) {
+  const b = new Uint8Array(16); crypto.getRandomValues(b); b[6] = (b[6] & 15) | 64; b[8] = (b[8] & 63) | 128;
+  const h = [...b].map(x => x.toString(16).padStart(2, '0')).join('');
+  deviceId = `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+  ls(DEV_KEY, deviceId);
+}
+let playerName = ls(NAME_KEY) || '';
+
+// ---------- leaderboard API (offline-safe: writes are queued and retried) ----------
+const API = 'https://rush-api.algofunds.in';
+function api(method, path, body) {
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 8000);
+  return fetch(API + path, { method, signal: ctl.signal, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined })
+    .then(r => { clearTimeout(t); if (r.status === 404) return null; if (!r.ok) throw new Error('HTTP ' + r.status); return r.json().catch(() => ({})); });
+}
+let queue = []; try { queue = JSON.parse(ls(Q_KEY) || '[]'); } catch (e) {}
+const saveQueue = () => ls(Q_KEY, JSON.stringify(queue.slice(-20)));
+function enqueue(item) {
+  if (item.k === 'name') queue = queue.filter(q => q.k !== 'name');
+  queue.push(item); saveQueue(); flush();
+}
+let flushing = false, lastRank = null;
+async function flush() {
+  if (flushing || !queue.length) return;
+  flushing = true;
+  try {
+    while (queue.length) {
+      const q = queue[0];
+      if (q.k === 'name') await api('PUT', '/name', { deviceId, name: q.name });
+      else { const r = await api('POST', '/score', { deviceId, name: playerName || 'Player', score: q.score, revived: q.revived }); if (r && r.rank) { lastRank = r.rank; showRank(); } }
+      queue.shift(); saveQueue();
+    }
+  } catch (e) {} finally { flushing = false; }
+}
+function showRank() { $('oRank').textContent = lastRank ? 'Global rank #' + lastRank : (queue.length ? 'Score saved, will sync when online' : ''); }
+window.addEventListener('online', flush);
+setInterval(flush, 60000);
 
 // ---------- sizing ----------
 let cw = 0, ch = 0, dpr = 1, s = 1, viewW = 360, viewH = 640;
@@ -163,6 +253,7 @@ const ball = { x: 0, y: 0, vy: 0, r: BALL_R, color: 0 };
 let state = 'menu';
 let score = 0, time = 0, camTop = 0, nextY = 0, spawned = 0, lastType = '';
 let obstacles = [], pickups = [], parts = [], waves = [], pops = [], trail = [];
+let reviveCost = 1, revived = false, safeT = 0, crashY = 0, fellOff = false;
 let deadT = 0, overAt = 0, shake = 0, flash = 0, flashColor = '#fff', newBest = false, colorPulse = 0;
 
 const bgStars = [];
@@ -173,14 +264,14 @@ function reset() {
   camTop = -viewH * 0.74;
   score = 0; spawned = 0; lastType = ''; nextY = -250;
   obstacles = []; pickups = []; parts = []; waves = []; pops = []; trail = [];
-  shake = 0; flash = 0; newBest = false;
+  shake = 0; flash = 0; newBest = false; reviveCost = 1; revived = false; safeT = 0; lastRank = null;
   scoreEl.textContent = '0';
   spawnAhead();
 }
 
 function spawn() {
   const n = spawned++;
-  const d = Math.min(1, n / 80);
+  const d = Math.min(1, n / 60);
   const pool = ['ring'];
   if (n >= 4) pool.push('bar', 'cross');
   if (n >= 10) pool.push('dring', 'dbar');
@@ -196,7 +287,7 @@ function spawn() {
   const dir = Math.random() < 0.5 ? -1 : 1;
   const o = {
     t, cols: shuffle([0, 1, 2, 3]), a: Math.random() * TAU,
-    w: dir * (0.5 + 0.8 * d) * rand(0.9, 1.1),
+    w: dir * (0.85 + 1.0 * d) * rand(0.9, 1.1),
     wob: (n >= 12 && Math.random() < 0.35) ? rand(0.3, 0.6) : 0, ph: Math.random() * TAU
   };
   // speed-up stage: a short run of faster obstacles every so often
@@ -221,6 +312,8 @@ function spawn() {
       h = 50; break;
   }
   if (surge && o.v) o.v *= 1.4;
+  // crosses sweep the ball's path with long arms: above ~1.25 rad/s some colors can no longer slip through
+  if (o.arms) { o.w = Math.sign(o.w) * Math.min(Math.abs(o.w), 1.25); o.wob = 0; }
   o.y = nextY - h;
   o.h = Math.max(h, -starDy + 16);
   obstacles.push(o);
@@ -331,7 +424,7 @@ function jump() {
 }
 function die() {
   if (state !== 'play') return;
-  state = 'dead'; deadT = 0;
+  state = 'dead'; deadT = 0; crashY = ball.y; fellOff = ball.y - ball.r > camTop + viewH;
   const bc = COLORS[ball.color];
   const by = Math.min(ball.y, camTop + viewH - 10);
   burst(ball.x, by, 46, [bc, bc, bc, '#ffffff'], 90, 560, 2, 5.5, 1.1);
@@ -342,11 +435,26 @@ function die() {
   try { navigator.vibrate && navigator.vibrate(45); } catch (e) {}
   if (score > best) { best = score; newBest = true; saveBest(); }
 }
+function revive() {
+  if (state !== 'over' || keys < reviveCost) return;
+  setKeys(keys - reviveCost); reviveCost *= 2; revived = true;
+  ball.y = fellOff ? camTop + viewH * 0.7 : crashY; ball.vy = JUMP; safeT = 1.6;
+  colorPulse = 1; wave(ball.x, ball.y, 90, '#ffffff', 0.5); sfx.swap();
+  setOv(overOv, false); hud.classList.add('on'); state = 'play';
+}
+function gameOverSubmit() {
+  if (score <= 0) return;
+  enqueue({ k: 'score', score, revived });
+}
 function showOver() {
   state = 'over'; overAt = performance.now();
   $('oScore').textContent = score; $('oBest').textContent = best;
   $('newBest').style.display = newBest ? 'inline-block' : 'none';
   if (newBest && score > 0) sfx.best();
+  const rb = $('revive');
+  rb.textContent = 'Revive · 🔑 ' + reviveCost; rb.disabled = keys < reviveCost;
+  rb.style.display = score > 0 || keys > 0 ? '' : 'none';
+  gameOverSubmit(); showRank();
   hud.classList.remove('on');
   setOv(overOv, true);
 }
@@ -358,14 +466,65 @@ function tap() {
 }
 
 // ---------- input ----------
-function isUI(e) { return e.target && e.target.closest && e.target.closest('#back'); }
+function isUI(e) { return e.target && e.target.closest && e.target.closest('#back,.ui'); }
 window.addEventListener('touchstart', e => { if (isUI(e)) return; e.preventDefault(); tap(); }, { passive: false });
-window.addEventListener('touchmove', e => { e.preventDefault(); }, { passive: false });
+window.addEventListener('touchmove', e => { if (!(e.target.closest && e.target.closest('.scroll'))) e.preventDefault(); }, { passive: false });
 window.addEventListener('touchend', e => { audioInit(); if (!isUI(e)) e.preventDefault(); }, { passive: false });
 window.addEventListener('mousedown', e => { if (e.button !== 0 || isUI(e)) return; e.preventDefault(); tap(); });
 window.addEventListener('keydown', e => {
+  if (e.target && e.target.tagName === 'INPUT') { if (e.key === 'Enter') $('setSave').click(); return; }
   if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'Enter' || e.code === 'KeyW') { e.preventDefault(); if (!e.repeat) tap(); }
 });
+// ---------- menus: settings, leaderboard, revive ----------
+const panel = (id, on) => $(id).classList.toggle('show', on);
+function openSettings(first) {
+  $('nameIn').value = playerName;
+  $('setClose').style.display = first ? 'none' : '';
+  $('setNote').textContent = first ? 'Pick a name for the global leaderboard.' : 'Shown on the global leaderboard.';
+  panel('pSet', true);
+}
+$('bSet').addEventListener('click', () => openSettings(false));
+$('setClose').addEventListener('click', () => { $('nameIn').blur(); panel('pSet', false); });
+$('setSave').addEventListener('click', () => {
+  let n = $('nameIn').value.trim().replace(/\s+/g, ' ').slice(0, 16);
+  if (!n) n = 'Player' + (100 + ri(9900));
+  const changed = n !== playerName;
+  playerName = n; ls(NAME_KEY, n); $('nameIn').blur(); panel('pSet', false);
+  if (changed) enqueue({ k: 'name', name: n });
+});
+function lbRow(r, me) {
+  const d = document.createElement('div'); d.className = 'lb' + (me ? ' me' : '');
+  const rk = document.createElement('span'); rk.className = 'r'; rk.textContent = r.rank ? '#' + r.rank : '–';
+  const nm = document.createElement('span'); nm.className = 'n'; nm.textContent = r.name || 'Player';
+  if (r.revived) { const t = document.createElement('span'); t.className = 'tag'; t.textContent = 'revived'; nm.appendChild(t); }
+  const sc = document.createElement('span'); sc.className = 's'; sc.textContent = r.score;
+  d.append(rk, nm, sc); return d;
+}
+async function openLeaderboard() {
+  const list = $('lbList'), me = $('meRow');
+  list.textContent = 'Loading…'; me.textContent = '';
+  panel('pLb', true);
+  flush();
+  try {
+    const [top, mine] = await Promise.all([api('GET', '/top?limit=50'), api('GET', '/me?deviceId=' + encodeURIComponent(deviceId)).catch(() => null)]);
+    list.textContent = '';
+    const rows = Array.isArray(top) ? top : (top && top.top) || [];
+    if (!rows.length) list.textContent = 'No scores yet. Be the first!';
+    for (const r of rows) list.appendChild(lbRow(r, mine && r.rank === mine.rank && r.name === mine.name));
+    if (mine) me.appendChild(lbRow({ ...mine, name: (mine.name || playerName) + ' (you)' }, true));
+    else if (best > 0) me.appendChild(lbRow({ rank: 0, name: (playerName || 'You') + ' (not synced yet)', score: best }, true));
+  } catch (e) {
+    list.textContent = 'Offline. The leaderboard loads when you are back online.';
+    if (best > 0) me.appendChild(lbRow({ rank: 0, name: (playerName || 'You') + ' (you)', score: best }, true));
+  }
+}
+$('bLb').addEventListener('click', openLeaderboard);
+$('lbClose').addEventListener('click', () => panel('pLb', false));
+$('revive').addEventListener('click', revive);
+if (!playerName) openSettings(true);
+if (best > 0 && !ls('colorRush.synced')) { ls('colorRush.synced', '1'); enqueue({ k: 'score', score: best, revived: false }); }
+flush();
+
 document.addEventListener('gesturestart', e => e.preventDefault());
 document.addEventListener('dblclick', e => e.preventDefault());
 document.addEventListener('contextmenu', e => e.preventDefault());
@@ -382,6 +541,7 @@ function step(h) {
     if (o.bars) for (const b of o.bars) { b.off += o.v * b.dir * h; if (Math.abs(b.off) > 3600) b.off = mod(b.off, 360); }
   }
   if (state !== 'play') return;
+  if (safeT > 0) safeT -= h;
   ball.vy += GRAV * h;
   if (ball.vy > 900) ball.vy = 900;
   ball.y += ball.vy * h;
@@ -391,6 +551,7 @@ function step(h) {
     const dd = Math.hypot(ball.x - p.x, ball.y - p.y);
     if (p.k === 'star' && dd < ball.r + 13) {
       p.alive = false; score++;
+      if (score >= 5) { setKeys(keys + 1); pops.push({ x: p.x - 30, y: p.y, t: 0, txt: '+🔑' }); }
       scoreEl.textContent = score;
       scoreEl.classList.remove('bump'); void scoreEl.offsetWidth; scoreEl.classList.add('bump');
       sfx.star(score - 1);
@@ -408,7 +569,7 @@ function step(h) {
   }
   for (const o of obstacles) {
     if (Math.abs(o.y - ball.y) > o.h + 160) continue;
-    if (hits(o)) { die(); return; }
+    if (hits(o)) { if (safeT > 0) { safeT = Math.max(safeT, 0.05); continue; } die(); return; }
   }
   if (ball.y - ball.r > camTop + viewH) die();
 }
@@ -539,6 +700,7 @@ function drawPickup(p) {
   }
 }
 function drawBall() {
+  if (safeT > 0 && Math.floor(time * 12) % 2) return;
   const bc = COLORS[ball.color];
   let by = ball.y;
   if (state === 'menu') by += Math.sin(time * 3.2) * 6;
