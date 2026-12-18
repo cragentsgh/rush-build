@@ -1,4 +1,4 @@
-# Real-speed video of a simulated bot (camera follows the bot; the player is parked out of view and immune).
+# Real-speed video of a simulated bot (camera follows the bot; the immune player ball rides along on top of it).
 # Shows the bot ball in its real colour, hovering, passing only on matching colours, and crashing at its end point D.
 # Usage: botvideo.py <seed> <D> <outdir> [seconds]
 import sys, os, subprocess
@@ -13,7 +13,7 @@ rep("  requestAnimationFrame(frame);", "  if (!window.__dt) requestAnimationFram
 rep("if (!playerName) openSettings(true);", "")
 rep("    const desired = ball.y - viewH * 0.52;", "    const desired = (bot && !window.__pcam ? bot.y : ball.y) - viewH * 0.52;")
 rep("    if (desired < camTop) camTop", "    if (bot || desired < camTop) camTop")
-rep("reset();\nrequestAnimationFrame", "window.__X={bot:()=>bot,setMode:(m,o)=>{mode=m;opp=o;reset();},start,frame,imm:()=>{safeT=1e9;ball.y=bot?bot.y+400:0;ball.vy=0}};\nreset();\nrequestAnimationFrame")
+rep("reset();\nrequestAnimationFrame", "window.__X={bot:()=>bot,setMode:(m,o)=>{mode=m;opp=o;reset();},start,frame,imm:()=>{safeT=1e9;if(bot){ball.y=bot.y;ball.vy=bot.vy}}};\nreset();\nrequestAnimationFrame")
 with sync_playwright() as p:
     br = p.chromium.launch(); pg = br.new_page(viewport={'width': 390, 'height': 844}, device_scale_factor=2)
     pg.add_init_script("window.requestAnimationFrame=()=>0")
