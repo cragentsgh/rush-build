@@ -23,42 +23,44 @@ const X=__X; X.setMode({k:'endless', n0:60}); X.reset(); X.start(); X.jump();
 let m=0, fno=0, waitStart=0, lastO=null; const waits=[];
 const G=900,J=-400;
 function nextObs(){ const b=X.ball; return X.obs().filter(o=>o.y-o.h-20<b.y).sort((a,c)=>c.y-a.y)[0]; }
-function plan(o){ // BFS over (y, frames since tap); returns first action (1 tap, 0 wait) of a path that clears o, or -1
-  const b=X.ball, c=b.color, top=o.y-o.h-25, a0=o.a, y0=b.y, score0=X.sc();
+function plan(o){ // exact search over (y, frames since tap); returns the tap list (1 tap, 0 wait) that clears o, or null
+  const b=X.ball, top=o.y-o.h-25, a0=o.a, y0=b.y, score0=X.sc();
   const star=X.pk().find(p=>p.k==='star'&&p.alive&&Math.abs(p.y-o.y)<5);
-  const vyOf=[]; // vy at frame start after k frames since tap, computed with real substeps
-  let layer=new Map(); const save=b.y;
-  for(const act of [1,0]) layer.set(Math.round(y0)*200+(act?0:Math.min(m,199)), {y:y0, mm:act?0:m, vy:act?J:b.vy, first:act});
-  let a=a0, res=-1;
-  for(let f=0; f<150 && layer.size && res<0; f++){
+  let layer=[{y:y0, mm:m, vy:b.vy, a:a0, got:0, path:[]}], res=null;
+  for(let f=0; f<150 && layer.length && !res; f++){
     const nl=new Map();
-    for(const s of layer.values()){
-      for(const act of (f===0?[s.first]:[1,0])){
-        let vy=act?J:s.vy, y=s.y, aa=a, ok=true, got=star&&star.alive;
-        const sc=score0+((star&&s.y<o.y+24)?1:0), ts=1+Math.min(0.22,sc*0.006), n=Math.ceil(ts/60*240), h=ts/60/n;
-        for(let i=0;i<n;i++){ aa+=o.w*h; vy=Math.min(900,vy+G*h); y+=vy*h; o.a=aa; b.y=y; if(X.hits(o)){ok=false;break;} }
+    for(const s of layer){
+      for(const act of [1,0]){
+        let vy=act?J:s.vy, y=s.y, aa=s.a, ok=true, got=s.got;
+        const ts=1+Math.min(0.22,(score0+got)*0.006), n=Math.ceil(ts/60*240), h=ts/60/n;
+        for(let i=0;i<n;i++){ aa+=o.w*h; vy=Math.min(900,vy+G*h); y+=vy*h;
+          if(star&&!got&&Math.abs(y-star.y)<b.r+13) got=1;
+          o.a=aa; b.y=y; if(X.hits(o)){ok=false;break;} }
         if(!ok) continue;
-        if(y<top){res=s.first;break;}
+        const path=s.path.concat(act);
+        if(y<top){res=path;break;}
         if(y>y0+60) continue;
-        const mm=act?0:Math.min(s.mm+1,199), key=Math.round(y)*200+mm;
-        if(!nl.has(key)) nl.set(key,{y,mm,vy,first:s.first,aEnd:aa});
+        const mm=act?0:Math.min(s.mm+1,199), key=Math.round(y*2)*400+mm*2+got;
+        if(!nl.has(key)) nl.set(key,{y,mm,vy,a:aa,got,path});
       }
-      if(res>=0)break;
+      if(res)break;
     }
-    // angle advance per frame is the same for every state with the same ts; take it from any survivor
-    const any=nl.values().next().value; if(any) a=any.aEnd; layer=nl;
+    layer=[...nl.values()];
   }
-  o.a=a0; b.y=save; return res;
+  o.a=a0; b.y=y0; return res;
 }
+let todo=null;
 window.__tick=()=>{
   if(X.st()!=='play') return 'dead';
   const b=X.ball, o=nextObs(); let tap=false;
-  if(o){
+  if(todo&&todo.length){ tap=todo.shift()===1; }
+  else if(o){
     if(o!==lastO){ lastO=o; waitStart=-1; }
     const hoverY=o.y+o.h+105;
-    if(b.y<hoverY+5){ if(waitStart<0) waitStart=fno; const r=plan(o); if(r===1) tap=true;
-      else if(r<0 && b.vy>0 && b.y>hoverY-60) tap=true; // nothing gets through yet: keep hovering
-      if(r>=0 && !o.__go){ o.__go=1; waits.push(+((fno-waitStart)/60).toFixed(2)); } }
+    if(b.y<hoverY+5){ if(waitStart<0) waitStart=fno;
+      const r=plan(o);
+      if(r){ waits.push(+((fno-waitStart)/60).toFixed(2)); todo=r; tap=todo.shift()===1; }
+      else if(b.vy>0 && b.y>hoverY-60) tap=true; } // nothing gets through yet: keep hovering
     else if(b.vy>0) tap=true;
   }
   if(tap){ X.jump(); m=0; } else m++;
