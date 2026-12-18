@@ -6,7 +6,11 @@ final class GameVC: UIViewController, WKScriptMessageHandler {
     private let light = UIImpactFeedbackGenerator(style: .light)
     private let heavy = UINotificationFeedbackGenerator()
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
-        if (m.body as? String) == "tap" { light.impactOccurred() } else { heavy.notificationOccurred(.error) }
+        switch m.body as? String {
+        case "tap": light.impactOccurred()
+        case "ach": heavy.notificationOccurred(.success)
+        default: heavy.notificationOccurred(.error)
+        }
     }
 
     override func loadView() {
@@ -14,7 +18,7 @@ final class GameVC: UIViewController, WKScriptMessageHandler {
         cfg.allowsInlineMediaPlayback = true
         cfg.mediaTypesRequiringUserActionForPlayback = []
         try? AVAudioSession.sharedInstance().setCategory(.ambient)
-        let js = "navigator.vibrate=function(){webkit.messageHandlers.haptic.postMessage('hit');return true};document.addEventListener('touchstart',function(){webkit.messageHandlers.haptic.postMessage('tap')},{passive:true});"
+        let js = "navigator.vibrate=function(){webkit.messageHandlers.haptic.postMessage('hit');return true};document.addEventListener('touchstart',function(){if(localStorage.getItem('colorRush.vib')!=='0')webkit.messageHandlers.haptic.postMessage('tap')},{passive:true});"
         cfg.userContentController.add(self, name: "haptic")
         cfg.userContentController.addUserScript(WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let web = WKWebView(frame: .zero, configuration: cfg)
