@@ -30,6 +30,10 @@ final class GameVC: UIViewController, WKScriptMessageHandler {
         let url = Bundle.main.url(forResource: "index", withExtension: "html")!
         web.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
         view = web
+        // pause the run when the app leaves the foreground (calls, home swipe, notification centre)
+        NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { _ in
+            web.evaluateJavaScript("window.rushPause && window.rushPause()")
+        }
     }
     override var prefersStatusBarHidden: Bool { true }
     override var prefersHomeIndicatorAutoHidden: Bool { true }
