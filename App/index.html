@@ -22,6 +22,8 @@ canvas{position:fixed;left:0;top:0;display:block}
 #pPause{justify-content:center}
 #pPause .btn{min-width:180px}
 #score{display:inline-block;font-size:54px;font-weight:800;letter-spacing:1px;text-shadow:0 0 16px rgba(255,255,255,.55),0 0 2px #fff}
+#dist{font-size:15px;font-weight:700;letter-spacing:1px;color:rgba(255,255,255,.7);margin-top:-2px}
+#oDist{font-size:18px;font-weight:700;color:rgba(255,255,255,.75);margin:-12px 0 16px}
 #score.bump{animation:bump .28s ease-out}
 @keyframes bump{0%{transform:scale(1.4)}100%{transform:scale(1)}}
 #back{position:fixed;z-index:10;top:calc(env(safe-area-inset-top,0px) + 10px);left:calc(env(safe-area-inset-left,0px) + 10px);
@@ -72,6 +74,7 @@ canvas{position:fixed;left:0;top:0;display:block}
 .lb .r{width:34px;color:rgba(255,255,255,.55);font-weight:700}
 .lb .n{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lb .s{font-weight:800}
+.lb .d{min-width:54px;text-align:right;font-size:13px;color:rgba(255,255,255,.55)}
 .tag{font-size:10px;letter-spacing:1px;text-transform:uppercase;color:#ffe23b;border:1px solid rgba(255,226,59,.5);border-radius:6px;padding:1px 5px;margin-left:6px}
 #meRow{margin-top:10px}
 #badge{position:fixed;z-index:6;top:calc(env(safe-area-inset-top,0px) + 12px);left:calc(env(safe-area-inset-left,0px) + 12px);display:flex;align-items:center;gap:8px;
@@ -129,7 +132,7 @@ canvas{position:fixed;left:0;top:0;display:block}
 </head>
 <body>
 <canvas id="c"></canvas>
-<div id="hud"><div id="score">0</div></div>
+<div id="hud"><div id="score">0</div><div id="dist">0 m</div></div>
 <div id="keys">🔑 0</div>
 <div id="badge" class="ui"><span class="av" id="bAv"></span><span><div class="nm" id="bName"></div><div class="lv" id="bLv"></div></span></div>
 <button id="pauseBtn" class="ui" aria-label="Pause">❚❚</button>
@@ -160,6 +163,7 @@ canvas{position:fixed;left:0;top:0;display:block}
   <div id="oVs"><div class="big" id="vsHead"></div><div class="line" id="vsLine"></div><div class="pill" id="vsPts"></div></div>
   <div class="lbl" id="oLbl">Score</div>
   <div id="oScore">0</div>
+  <div id="oDist"></div>
   <div class="lbl">Best</div>
   <div id="oBest">0</div>
   <div id="newBest">NEW BEST</div>
@@ -286,7 +290,7 @@ let snd = ls('colorRush.snd') !== '0', vib = ls('colorRush.vib') !== '0';
 const ST_KEY = 'colorRush.stats';
 let st = {}; try { st = JSON.parse(ls(ST_KEY) || '{}') || {}; } catch (e) {}
 st = { games: 0, stars: 0, top: 0, switches: 0, revives: 0, cleanBest: 0, comeback: 0, fast10: 0, keysMax: 0, points: 0, days: {},
-  chPlayed: 0, chWins: 0, chStreak: 0, chStreakMax: 0, rivals: {}, friendWins: 0, levels: {}, hist: [], ...st };
+  far: 0, bestDist: 0, chPlayed: 0, chWins: 0, chStreak: 0, chStreakMax: 0, rivals: {}, friendWins: 0, levels: {}, hist: [], ...st };
 const saveSt = () => ls(ST_KEY, JSON.stringify(st));
 const utcDay = (o = 0) => new Date(Date.now() + o * 864e5).toISOString().slice(0, 10);
 function dailyStreak() { const o = st.days[utcDay()] != null ? 0 : -1; let n = 0; while (st.days[utcDay(o - n)] != null) n++; return n; }
@@ -366,9 +370,10 @@ async function flush() {
       const q = queue[0];
       try {
         if (q.k === 'name') await api('PUT', '/name', { deviceId, name: q.name });
-        else if (q.k === 'chres') { const r = await api('POST', '/challenge/' + q.code + '/result', { deviceId, name: playerName || 'Player', avatar, score: q.score }); if (r && r.won && q.live) { st.friendWins++; saveSt(); checkAch(); } }
+        else if (q.k === 'chres') { const r = await api('POST', '/challenge/' + q.code + '/result', { deviceId, name: playerName || 'Player', avatar, score: q.score, dist: q.dist || 0 }); if (r && r.won && q.live) { st.friendWins++; saveSt(); checkAch(); } }
         else {
           const body = { deviceId, name: playerName || 'Player', avatar, score: q.score, revived: q.revived };
+          if (q.dist > 0) body.dist = q.dist;
           if (q.trace && q.trace.length) { body.seed = q.seed; body.trace = q.trace; }
           if (q.day) body.day = q.day;
           const r = await api('POST', '/score', body);
@@ -456,8 +461,10 @@ const sfx = {
 // ---------- game state ----------
 const GRAV = 900, JUMP = -400, BALL_R = 11, HIT_R = BALL_R * 0.6;
 const ball = { x: 0, y: 0, vy: 0, r: BALL_R, color: 0 };
+// distance climbed in metres (20 px = 1 m, one decimal like the API), the tiebreak after stars
+const metres = y => Math.round(Math.max(0, -y) / 2) / 10, fmtM = d => Math.round(d || 0) + ' m';
 let state = 'menu';
-let starYs = [], floorY = 40, score = 0, time = 0, camTop = 0, nextY = 0, spawned = 0, lastType = '';
+let starYs = [], swYs = [], peakY = 0, shownM = -1, floorY = 40, score = 0, time = 0, camTop = 0, nextY = 0, spawned = 0, lastType = '';
 let obstacles = [], pickups = [], parts = [], waves = [], pops = [], trail = [];
 let reviveCost = 1, revived = false, safeT = 0, crashY = 0, fellOff = false;
 let mode = { k: 'endless' }, n0 = 0, finishY = null, runT = 0, trace = [], runSeed = 0, revAt = -1, sw = 0, opp = null, passedOpp = false;
@@ -473,9 +480,11 @@ function reset() {
   ball.y = 0; ball.vy = 0; ball.color = Math.floor(crng() * 4); floorY = 40;
   camTop = -viewH * 0.64;
   score = 0; spawned = n0; lastType = ''; nextY = -250;
-  obstacles = []; pickups = []; parts = []; waves = []; pops = []; trail = []; starYs = [];
+  obstacles = []; pickups = []; parts = []; waves = []; pops = []; trail = []; starYs = []; swYs = []; peakY = 0; shownM = -1;
   shake = 0; flash = 0; newBest = false; reviveCost = 1; revived = false; safeT = 0; lastRank = null;
-  scoreEl.textContent = '0';
+  scoreEl.textContent = '0'; $('dist').textContent = '0 m';
+  if (opp && opp.bot) opp.D = rollD(opp.med);
+  bot = mode.k === 'challenge' && opp && !opp.live ? botMake(opp) : null;
   spawnAhead();
 }
 
@@ -526,18 +535,19 @@ function spawn() {
   // crosses sit far enough apart that their arms only meet in a short band at the middle, with clear gaps between
   // arms (at ±62 an arm always crossed the middle and you had to hover alongside your colour); spin capped at 1.25 rad/s
   if (o.arms) { o.w = Math.sign(o.w) * Math.min(Math.abs(o.w), 1.25); o.wob = 0; }
-  o.y = nextY - h;
+  o.y = nextY - h; o.n = n; o.hb = h;
   o.h = Math.max(h, -starDy + 16);
   obstacles.push(o);
   pickups.push({ k: 'star', x: 0, y: o.y + starDy, alive: true }); starYs.push(o.y + starDy);
   const top = o.y - o.h;
   const gap = 290 - 60 * d;
-  if (n < n0 + 3 || rng() < 0.72) pickups.push({ k: 'sw', x: 0, y: top - gap / 2, alive: true });
+  if (n < n0 + 3 || rng() < 0.72) { pickups.push({ k: 'sw', x: 0, y: top - gap / 2, alive: true }); swYs.push(top - gap / 2); }
   nextY = top - gap;
 }
 function spawnAhead() {
-  while (nextY > camTop - viewH * 0.9) spawn();
-  const cut = camTop + viewH + 160;
+  const by = bot && !bot.dead ? bot.y - viewH * 0.52 : camTop;
+  while (nextY > Math.min(camTop, by) - viewH * 0.9) spawn();
+  const cut = Math.max(camTop, by) + viewH + 160;
   obstacles = obstacles.filter(o => o.y - o.h < cut);
   pickups = pickups.filter(p => p.alive && p.y < cut);
 }
@@ -555,8 +565,8 @@ function segDist(px, py, ax, ay, bx, by) {
   const t = clamp(((px - ax) * vx + (py - ay) * vy) / (vx * vx + vy * vy), 0, 1);
   return Math.hypot(px - ax - vx * t, py - ay - vy * t);
 }
-function hits(o) {
-  const bx = ball.x, by = ball.y, rc = HIT_R, c = ball.color;
+function hits(o, by = ball.y, c = ball.color) {
+  const bx = ball.x, rc = HIT_R;
   if (o.rings) {
     const dx = bx - (o.cx || 0), dy = by - o.y, d = Math.hypot(dx, dy);
     for (const r of o.rings) {
@@ -647,7 +657,8 @@ function die() {
   shake = 16; flash = 0.35; flashColor = bc;
   sfx.die();
   try { vib && navigator.vibrate && navigator.vibrate(45); } catch (e) {}
-  if (mode.k === 'endless' && score > best) { best = score; newBest = true; saveBest(); }
+  const dist = metres(peakY);
+  if (mode.k === 'endless' && (score > best || (score === best && score > 0 && dist > st.bestDist))) { if (score > best) newBest = true; best = score; st.bestDist = dist; saveBest(); }
 }
 function revive() {
   if (state !== 'over' || keys < reviveCost) return;
@@ -658,13 +669,14 @@ function revive() {
 }
 function gameOverSubmit() {
   if (score <= 0 || mode.k === 'level' || mode.k === 'replay') return;
-  const it = { k: 'score', live: 1, score, revived, seed: runSeed, trace: trace.slice(0, 300) };
+  const it = { k: 'score', live: 1, score, dist: metres(peakY), revived, seed: runSeed, trace: trace.slice(0, 300) };
   if (mode.k === 'daily') it.day = mode.day;
   enqueue(it);
 }
 function showOver() {
   state = 'over'; overAt = performance.now();
-  $('oScore').textContent = score; $('oBest').textContent = best;
+  $('oScore').textContent = score; $('oBest').textContent = best + (st.bestDist ? ' · ' + fmtM(st.bestDist) : '');
+  $('oDist').textContent = '📏 ' + fmtM(metres(peakY));
   $('newBest').style.display = newBest ? 'inline-block' : 'none';
   if (newBest && score > 0) sfx.best();
   const rb = $('revive');
@@ -720,12 +732,13 @@ function lbRow(r, me) {
   const nm = document.createElement('span'); nm.className = 'n'; nm.textContent = r.name || 'Player';
   if (r.revived) { const t = document.createElement('span'); t.className = 'tag'; t.textContent = 'revived'; nm.appendChild(t); }
   const sc = document.createElement('span'); sc.className = 's'; sc.textContent = r.score;
-  d.append(rk, av, nm, sc); return d;
+  const di = document.createElement('span'); di.className = 'd'; di.textContent = r.dist != null ? fmtM(r.dist) : '';
+  d.append(rk, av, nm, sc, di); return d;
 }
 async function openLeaderboard(daily) {
   daily = daily === true;
   $('tabAll').classList.toggle('sel', !daily); $('tabDay').classList.toggle('sel', daily);
-  const q = daily ? '&day=' + utcDay() : '', myBest = daily ? st.days[utcDay()] || 0 : best;
+  const q = daily ? '&day=' + utcDay() : '', myBest = daily ? st.days[utcDay()] || 0 : best, myDist = daily ? undefined : st.bestDist;
   const list = $('lbList'), me = $('meRow');
   list.textContent = 'Loading…'; me.textContent = '';
   panel('pLb', true);
@@ -737,10 +750,10 @@ async function openLeaderboard(daily) {
     if (!rows.length) list.textContent = daily ? 'Nobody has played today yet. Start the daily run!' : 'No scores yet. Be the first!';
     for (const r of rows) list.appendChild(lbRow(r, mine && r.rank === mine.rank && r.name === mine.name));
     if (mine) me.appendChild(lbRow({ ...mine, name: (mine.name || playerName) + ' (you)' }, true));
-    else if (myBest > 0) me.appendChild(lbRow({ rank: 0, name: (playerName || 'You') + ' (not synced yet)', score: myBest }, true));
+    else if (myBest > 0) me.appendChild(lbRow({ rank: 0, name: (playerName || 'You') + ' (not synced yet)', score: myBest, dist: myDist }, true));
   } catch (e) {
     list.textContent = 'Offline. The leaderboard loads when you are back online.';
-    if (myBest > 0) me.appendChild(lbRow({ rank: 0, name: (playerName || 'You') + ' (you)', score: myBest }, true));
+    if (myBest > 0) me.appendChild(lbRow({ rank: 0, name: (playerName || 'You') + ' (you)', score: myBest, dist: myDist }, true));
   }
 }
 $('bLb').addEventListener('click', () => openLeaderboard(false));
@@ -798,19 +811,102 @@ function levelDone() {
   burst(ball.x, ball.y, 60, COLORS, 120, 520, 2, 5, 1.2); wave(ball.x, ball.y, 160, '#ffffff', 0.7);
   sfx.best();
 }
-function oppAt(ms) { let v = 0; for (const p of opp.trace) { if (p[0] > ms) break; v = p[1]; } return v; }
 function makeBot() {
   const mine = st.hist.filter(h => h.m === 'endless' || h.m === 'challenge').slice(0, 10).map(h => h.s).sort((a, b) => a - b);
-  const med = mine.length ? mine[mine.length >> 1] : 8;
-  const fin = Math.max(3, Math.round(Math.max(5, med) * rand(0.6, 1.45)));
-  const pace = rand(1.35, 2.3), trace = []; let t = rand(0.8, 1.6);
-  let misses = ri(3);
-  for (let i = 1; i <= fin; i++) {
-    t += pace * rand(0.75, 1.25);
-    if (misses && Math.random() < 0.15) { t += pace * 2.2; misses--; }
-    trace.push([Math.round(t * 1000), i]);
+  const med = mine.length ? Math.max(4, mine[mine.length >> 1]) : 8;
+  // skill: how long it hesitates under an obstacle and how finely it picks heights; its end point is re-rolled every match
+  return { bot: 1, med, name: twoWord(), avatar: ri(12), score: 0, dist: 0, hes: rand(0.12, 1.1), step: 16 + ri(4) * 8, lv: 1 + ri(Math.max(4, plLevel() + 5)) };
+}
+function rollD(med) {
+  const r = Math.random();
+  return Math.min(90, r < 0.25 ? 2 + ri(Math.max(2, Math.round(med * 0.6)))   // crashes early
+    : r < 0.7 ? Math.max(3, Math.round(med * rand(0.7, 1.3)))                   // about your level
+    : Math.round(med * rand(1.3, 2.1)) + 2);                                     // goes far, often beats you
+}
+// ---------- bots and ghosts: a second ball that really plays this course ----------
+// Own physics and colour: the same seed gives the same switch colours, and every switch sits on its path. It plays
+// like a person: it hovers at a height (tap when it falls below it) and moves that height up through an obstacle
+// only when a 1 s look-ahead says the ball stays on its own colour, so it is never drawn passing a wrong colour.
+// At its end point (D stars) it picks a height that the look-ahead says hits, and crashes for real.
+const BH = 1 / 240;
+let bot = null;
+function botMake(o) {
+  const c = mulberry(runSeed ^ 0x5bd1e995);
+  return { y: 0, vy: 0, c: Math.floor(c() * 4), crng: c, s: 0, si: 0, k: 0, tk: -1, L: -1e9, fr: 0, floor: 40, peak: 0, acc: 0, n: 0,
+    ready: 0, zin: 0, dead: false, D: o.D, hes: o.hes || 0.12, step: o.step || 24, trace: o.ghost ? o.trace : null };
+}
+function botStep(h) {
+  const b = bot; if (!b || b.dead) return;
+  b.acc += h;
+  while (b.acc >= BH) {
+    b.acc -= BH;
+    if (b.n % 4 === 0 && b.vy > 0 && b.y > b.L) b.vy = JUMP;   // it taps at most once per 1/60 s, like a finger
+    b.n++;
+    b.vy = Math.min(900, b.vy + GRAV * BH); b.y += b.vy * BH;
+    if (b.y > b.floor) { b.y = b.floor; b.vy = b.vy > 160 ? -Math.min(240, b.vy * 0.35) : 0; }
+    if (b.y < b.peak) b.peak = b.y;
+    while (b.s < starYs.length && b.y < starYs[b.s] + 24) b.s++;
+    while (b.si < swYs.length && b.y < swYs[b.si] + 25) { let nc = Math.floor(b.crng() * 3); if (nc >= b.c) nc++; b.c = nc; b.si++; }
+    for (const o of obstacles) {
+      if (Math.abs(o.y - b.y) > o.h + 160) continue;
+      if (hits(o, b.y, b.c)) { botDie(); return; }
+      if (o.n === b.k && b.y < o.y - o.h - 24) { b.k++; b.floor = Math.min(b.floor, o.y - o.h - 20); }
+    }
   }
-  return { name: twoWord(), avatar: ri(12), score: fin, trace, lv: 1 + ri(Math.max(4, plLevel() + 5)) };
+}
+function botDie() {
+  const b = bot, c = COLORS[b.c]; b.dead = true;
+  burst(0, b.y, 30, [c, c, '#ffffff'], 60, 320, 1.5, 4, 0.9); wave(0, b.y, 70, c, 0.5);
+}
+// look ahead: hover at height L for up to N substeps; returns the substeps it survives (N if safe or through o)
+function botSim(o, L, N) {
+  const b = bot, sv = obsSave(o), top = o.y - o.h - 24;
+  let t = time, y = b.y, vy = b.vy, n = b.n, i = 0;
+  for (; i < N; i++) {
+    t += BH; obsAdv(o, t, BH);
+    if (n % 4 === 0 && vy > 0 && y > L) vy = JUMP;
+    n++; vy = Math.min(900, vy + GRAV * BH); y += vy * BH;
+    if (hits(o, y, b.c)) break;
+    if (y < top) { i = N; break; }
+  }
+  obsLoad(o, sv); return i;
+}
+function botThink() {
+  const b = bot; if (!b || b.dead || state !== 'play') return;
+  const o = obstacles.find(q => q.n === b.k); if (!o) { b.L = b.y - 100; return; }
+  const hy = o.y + o.hb + 105, top = o.y - o.h - 24;
+  if (b.tk !== b.k) { b.tk = b.k; b.L = hy; b.zin = runT; b.ready = runT + rand(0.05, b.hes); }
+  if (b.y > hy + 5) { b.zin = runT; return; }                 // still climbing to the hover point
+  if ((b.fr = (b.fr + 1) % 2)) return;                        // re-plan 30 times a second
+  const gated = runT < b.ready || (b.trace && b.trace[b.k] && runT * 1000 < b.trace[b.k][0] - 1500);
+  const reckless = b.s >= b.D || runT - b.zin > 12, N = 240;
+  let pick = null, pv = -1;
+  for (let L = hy; L > top - 40; L -= b.step) {
+    if (gated && L < b.L - 1) break;                          // hesitating: do not move up yet
+    const v = botSim(o, L, N);
+    if (reckless) { if (v < N) { pick = L; pv = 0; } continue; }   // highest height that crashes
+    if (v >= N) { pick = L; pv = N; } else if (pv < N && v > pv) { pick = L; pv = v; }
+  }
+  if (pick === null) pick = reckless ? top - 40 : hy;
+  b.L = pick;
+}
+// final opponent result: a bot still playing when you finish ends at its planned point
+function estY(D) {
+  const L = starYs.length; if (!L) return -480 * D;
+  if (D <= L) return starYs[Math.max(0, D - 1)] - 90;          // it crashes leaving the obstacle of its last star
+  const sp = L > 1 ? (starYs[L - 1] - starYs[0]) / (L - 1) : -480;
+  return starYs[L - 1] + (D - L) * sp - 90;
+}
+function oppFinal() {
+  if (opp.live) {
+    let lead = null; for (const p of peers.values()) if (!lead || p.s > lead.s || (p.s === lead.s && (p.peak || 0) > (lead.peak || 0))) lead = p;
+    if (lead) { opp.name = lead.name; opp.avatar = lead.avatar; opp.score = lead.s; opp.dist = Math.round((lead.peak || 0) * 5) / 10; } else opp.dist = 0;
+    return;
+  }
+  if (!bot) { opp.dist = opp.gd || 0; return; }
+  const fin = bot.dead ? bot.s : bot.D;
+  opp.score = fin;
+  opp.dist = fin === bot.D && opp.gd > 0 ? opp.gd : bot.dead ? metres(bot.peak) : Math.max(metres(bot.peak), metres(estY(bot.D)));
 }
 const wait = ms => new Promise(r => setTimeout(r, ms));
 function vsBadge(name, av, sub) {
@@ -850,7 +946,7 @@ function liveMsg(m) {
   else if (m.t === 'leave') peers.delete(m.id);
   else if (m.t === 'pos') {
     const p = peers.get(m.id); if (!p) return;
-    p.py = p.at ? p.y : +m.y || 0; p.y = +m.y || 0; p.s = m.s | 0; p.c = m.c | 0; p.dead = m.dead ? 1 : 0; p.at = performance.now();
+    p.py = p.at ? p.y : +m.y || 0; p.y = +m.y || 0; p.peak = Math.max(p.peak || 0, p.y); p.s = m.s | 0; p.c = m.c | 0; p.dead = m.dead ? 1 : 0; p.at = performance.now();
   } else if (m.t === 'end') { const p = peers.get(m.id); if (p) { p.s = Math.max(p.s, m.score | 0); p.end = 1; p.dead = 1; } }
 }
 const liveSend = o => { if (ws && ws.readyState === 1) try { ws.send(JSON.stringify(o)); } catch (e) {} };
@@ -895,7 +991,7 @@ async function quickMatch() {
   try { g = await Promise.race([api('GET', '/ghost?seed=' + seed + '&deviceId=' + encodeURIComponent(deviceId)), wait(3500).then(() => null)]); } catch (e) {}
   await wait(Math.max(0, 1600 - (Date.now() - t0)));
   const o = g && Array.isArray(g.trace) && g.trace.length && g.score > 0
-    ? { name: g.name || twoWord(), avatar: g.avatar >= 0 ? g.avatar : ri(12), score: g.score, trace: g.trace, lv: 1 + ri(Math.max(4, plLevel() + 5)) }
+    ? { ghost: 1, D: g.score, gd: g.dist, name: g.name || twoWord(), avatar: g.avatar >= 0 ? g.avatar : ri(12), score: g.score, trace: g.trace, lv: 1 + ri(Math.max(4, plLevel() + 5)) }
     : makeBot();
   await beginChallenge(seed, o);
   matching = false;
@@ -909,7 +1005,7 @@ async function joinCode() {
   if (!c) { $('chMsg').textContent = 'No challenge with that code.'; return; }
   $('codeIn').blur(); $('chMsg').textContent = '';
   $('chBody').style.display = 'none'; $('vsCard').style.display = '';
-  await beginChallenge(c.seed, { name: c.name, avatar: c.avatar, score: c.score, trace: c.trace || [] }, c.code || code);
+  await beginChallenge(c.seed, { ghost: 1, D: c.score, gd: c.dist, name: c.name, avatar: c.avatar, score: c.score, trace: c.trace || [] }, c.code || code);
   liveOpen(c.code || code);
 }
 function openChallenge() {
@@ -928,7 +1024,7 @@ function openChallenge() {
 async function friendCode() {
   const b = $('oFriend'); b.disabled = true;
   try {
-    const r = await api('POST', '/challenge', { deviceId, name: playerName || 'Player', avatar, seed: lastRun.seed, score: lastRun.score, trace: lastRun.trace });
+    const r = await api('POST', '/challenge', { deviceId, name: playerName || 'Player', avatar, seed: lastRun.seed, score: lastRun.score, dist: lastRun.dist, trace: lastRun.trace });
     if (!r || !r.code) throw new Error('no code');
     $('codeOut').textContent = r.code; $('codeMsg').textContent = 'Send this code. Your friend enters it under Challenge and races your ' + lastRun.score + '.';
     panel('pCode', true);
@@ -950,11 +1046,11 @@ function updateOpp() {
     if (!passedOpp && score > opp.score && lead) { passedOpp = true; pops.push({ x: 0, y: ball.y - 40, t: 0, txt: 'Passed ' + opp.name + '!' }); sfx.best(); }
     return;
   }
-  const v = oppAt(runT * 1000), done = opp.trace.length && runT * 1000 > opp.trace[opp.trace.length - 1][0] + 2500;
-  const tx = v + (done ? ' 🏁' : '');
+  if (!bot) return;
+  const tx = bot.s + (bot.dead ? ' 🏁' : '');
   if ($('oppScore').textContent !== tx) $('oppScore').textContent = tx;
-  if (!passedOpp && score > opp.score) {
-    passedOpp = true; pops.push({ x: 0, y: ball.y - 40, t: 0, txt: 'Passed ' + opp.name + '!' }); sfx.best();
+  if (!passedOpp && bot.dead && score > bot.s) {
+    passedOpp = true; pops.push({ x: 0, y: ball.y - 40, t: 0, txt: 'Beat ' + opp.name + '!' }); sfx.best();
   }
 }
 
@@ -967,6 +1063,7 @@ function runEnded() {
   if (revAt >= 0 && score - revAt >= 15) st.comeback = 1;
   if (trace.length >= 10 && (!st.fast10 || trace[9][0] < st.fast10)) st.fast10 = trace[9][0];
   st.keysMax = Math.max(st.keysMax, keys);
+  const dist = metres(peakY); st.far = Math.max(st.far, dist);
   let pts = 0, won;
   if (k === 'endless' || k === 'replay') pts = score * 5;
   else if (k === 'daily') { pts = score * 8; st.days[mode.day] = Math.max(st.days[mode.day] || 0, score); }
@@ -974,18 +1071,18 @@ function runEnded() {
     mode.stars = 1 + (revived ? 0 : 1) + (runT <= mode.par ? 1 : 0);
     const prev = st.levels[mode.L] || 0; st.levels[mode.L] = Math.max(prev, mode.stars); pts = 20 * Math.max(0, mode.stars - prev);
   } else if (k === 'challenge') {
-    won = score > opp.score; st.chPlayed++;
+    oppFinal(); won = score > opp.score || (score === opp.score && dist > opp.dist); st.chPlayed++;
     const r = st.rivals[opp.name] || (st.rivals[opp.name] = { w: 0, l: 0, a: opp.avatar });
     if (won) { st.chWins++; st.chStreak++; r.w++; } else { st.chStreak = 0; r.l++; }
     st.chStreakMax = Math.max(st.chStreakMax, st.chStreak); pts = won ? 120 : 30;
-    if (mode.code) enqueue({ k: 'chres', live: 1, code: mode.code, score });
+    if (mode.code) enqueue({ k: 'chres', live: 1, code: mode.code, score, dist });
     liveSend({ t: 'pos', y: Math.round(-ball.y) / 10, s: score, c: ball.color, dead: 1 }); liveSend({ t: 'end', score });
   }
   st.points += pts;
   st.hist.unshift({ m: k, s: score, d: Date.now(), seed: runSeed, L: mode.L, day: mode.day, o: k === 'challenge' ? opp.name : undefined, w: k === 'challenge' ? won : k === 'level' ? cleared : undefined, r: revived ? 1 : 0 });
   st.hist = st.hist.slice(0, 40);
   saveSt();
-  lastRun = { seed: runSeed, score, trace: trace.slice(0, 300) };
+  lastRun = { seed: runSeed, score, dist, trace: trace.slice(0, 300) };
   overExtras(pts, won);
   checkAch(); refreshBadge();
 }
@@ -1009,11 +1106,11 @@ function overExtras(pts, won) {
     } else { $('vsHead').textContent = 'Level ' + (mode.L + 1); $('vsLine').textContent = score + ' of ' + mode.goal + ' stars to the finish'; }
   } else if (k === 'challenge') {
     $('vsHead').textContent = won ? 'You win!' : opp.name + ' wins';
-    $('vsLine').textContent = (playerName || 'You') + ' ' + score + ' — ' + opp.score + ' ' + opp.name;
+    $('vsLine').textContent = (playerName || 'You') + ' ' + score + ' · ' + fmtM(metres(peakY)) + ' — ' + opp.score + ' · ' + fmtM(opp.dist) + ' ' + opp.name;
     $('oTap').textContent = 'Tap for a rematch';
   } else if (k === 'replay') { $('vsHead').textContent = 'Replay'; $('vsLine').textContent = 'Same course as before'; }
   $('oLbl').textContent = 'Score';
-  $('oLbl').style.display = $('oScore').style.display = k === 'level' && cleared ? 'none' : '';
+  $('oLbl').style.display = $('oScore').style.display = $('oDist').style.display = k === 'level' && cleared ? 'none' : '';
 }
 
 // ---------- panels: profile, awards, levels ----------
@@ -1038,7 +1135,7 @@ function fillProfile() {
   });
   const played = st.chPlayed, stars3 = Object.values(st.levels).reduce((a, b) => a + b, 0);
   const cells = [['Games', st.games], ['Best', best], ['Stars', st.stars], ['Wins', st.chWins], ['Win rate', played ? Math.round(100 * st.chWins / played) + '%' : '–'],
-    ['Streak', '🔥 ' + dailyStreak()], ['Level ★', stars3 + '/192'], ['Keys', keys], ['Awards', ACH.filter(achOn).length + '/' + ACH.length]];
+    ['Streak', '🔥 ' + dailyStreak()], ['Level ★', stars3 + '/192'], ['Farthest', fmtM(st.far)], ['Awards', ACH.filter(achOn).length + '/' + ACH.length]];
   $('pStats').innerHTML = cells.map(() => '<div><b></b><span></span></div>').join('');
   [...$('pStats').children].forEach((d, i) => { d.children[0].textContent = cells[i][1]; d.children[1].textContent = cells[i][0]; });
   const show = [...ACH].sort((a, b) => (achOn(b) - achOn(a)) || (achVal(b) / b[5] - achVal(a) / a[5])).slice(0, 8);
@@ -1125,17 +1222,21 @@ document.addEventListener('dblclick', e => e.preventDefault());
 document.addEventListener('contextmenu', e => e.preventDefault());
 
 // ---------- simulation ----------
+function obsAdv(o, t, h) {
+  const w = o.wob ? o.w * (1 + o.wob * Math.sin(t * 1.7 + o.ph)) : o.w;
+  o.a += w * h;
+  if (o.a > TAU * 64 || o.a < -TAU * 64) o.a = mod(o.a, TAU);
+  if (o.zx) o.cx = o.zx * Math.sin(t * o.zs + o.ph);
+  if (o.gs) o.gap = o.gmin + (o.gmax - o.gmin) * (0.5 + 0.5 * Math.sin(t * o.gs + o.ph));
+  if (o.bars) for (const b of o.bars) { b.off += o.v * b.dir * h; if (Math.abs(b.off) > 3600) b.off = mod(b.off, 360); }
+}
+const obsSave = o => [o.a, o.cx, o.gap, o.bars && o.bars.map(b => b.off)];
+function obsLoad(o, v) { o.a = v[0]; o.cx = v[1]; o.gap = v[2]; if (v[3]) o.bars.forEach((b, i) => { b.off = v[3][i]; }); }
 function step(h) {
   time += h;
-  for (const o of obstacles) {
-    const w = o.wob ? o.w * (1 + o.wob * Math.sin(time * 1.7 + o.ph)) : o.w;
-    o.a += w * h;
-    if (o.a > TAU * 64 || o.a < -TAU * 64) o.a = mod(o.a, TAU);
-    if (o.zx) o.cx = o.zx * Math.sin(time * o.zs + o.ph);
-    if (o.gs) o.gap = o.gmin + (o.gmax - o.gmin) * (0.5 + 0.5 * Math.sin(time * o.gs + o.ph));
-    if (o.bars) for (const b of o.bars) { b.off += o.v * b.dir * h; if (Math.abs(b.off) > 3600) b.off = mod(b.off, 360); }
-  }
+  for (const o of obstacles) obsAdv(o, time, h);
   if (state !== 'play') return;
+  botStep(h);
   if (safeT > 0) safeT -= h;
   runT += h;
   if (finishY !== null && ball.y < finishY) { levelDone(); return; }
@@ -1144,6 +1245,7 @@ function step(h) {
   ball.y += ball.vy * h;
   // soft floor just above the newest cleared obstacle: the ball rests or bounces there, it never falls back down
   if (ball.y > floorY) { ball.y = floorY; ball.vy = ball.vy > 160 ? -Math.min(240, ball.vy * 0.35) : 0; }
+  if (ball.y < peakY) peakY = ball.y;
 
   for (const p of pickups) {
     if (!p.alive) continue;
@@ -1299,19 +1401,10 @@ function drawPickup(p) {
     }
   }
 }
-// other players: live peers at their sent height, or a bot/ghost ball moved between the stars of its score trace
-function ghostY(ms) {
-  const tr = opp.trace; let i = 0; while (i < tr.length && tr[i][0] <= ms) i++;
-  const s0 = i ? tr[i - 1][1] : 0, t0 = i ? tr[i - 1][0] : 0;
-  const y0 = s0 ? starYs[s0 - 1] : 0;
-  if (i >= tr.length) return y0;
-  const y1 = starYs[tr[i][1] - 1]; if (y0 === undefined || y1 === undefined) return null;
-  const k = clamp((ms - t0) / Math.max(1, tr[i][0] - t0), 0, 1);
-  return y0 + (y1 - y0) * (k * k * (3 - 2 * k));
-}
+// other players: live peers at their sent height and colour, or the simulated bot/ghost ball
 function rivalBall(x, y, col, av, name, dead) {
   if (y < camTop - 40 || y > camTop + viewH + 40) return;
-  ctx.globalAlpha = dead ? 0.18 : 0.42; ctx.fillStyle = col;
+  ctx.globalAlpha = dead ? 0.18 : 0.62; ctx.fillStyle = col;
   ctx.beginPath(); ctx.arc(x, y, ball.r * 0.9, 0, TAU); ctx.fill();
   ctx.globalAlpha = dead ? 0.3 : 0.7; ctx.font = '600 11px system-ui,-apple-system,sans-serif'; ctx.textAlign = 'left'; ctx.fillStyle = '#fff';
   ctx.fillText((AVATARS[av] || '🙂') + ' ' + name, x + 16, y + 4);
@@ -1319,9 +1412,7 @@ function rivalBall(x, y, col, av, name, dead) {
 }
 function drawRivals() {
   if (mode.k !== 'challenge') return;
-  if (opp && !opp.live && opp.trace && opp.trace.length) {
-    const y = ghostY(runT * 1000); if (y !== null) rivalBall(0, y, '#ffffff', opp.avatar, opp.name, false);
-  }
+  if (bot && !bot.dead) rivalBall(0, bot.y, COLORS[bot.c], opp.avatar, opp.name, false);
   const now = performance.now();
   for (const p of peers.values()) {
     if (!p.at) continue;
@@ -1421,7 +1512,9 @@ function frame(now) {
   const sim = dt * ts;
   const n = Math.max(1, Math.ceil(sim / (1 / 240)));
   const h = sim / n;
+  botThink();
   if (state !== 'pause') for (let i = 0; i < n; i++) step(h);
+  if (state === 'play') { const m = Math.floor(-peakY / 20); if (m !== shownM) { shownM = m; $('dist').textContent = Math.max(0, m) + ' m'; } }
   updateCamera(dt);
   spawnAhead(); updateOpp(); liveTick();
   updateFx(dt);
